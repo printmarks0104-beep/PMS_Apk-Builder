@@ -35,7 +35,8 @@ class NativeProjectAdapterTests(unittest.TestCase):
         (root / 'Build-Windows-QA.ps1').write_text('param([switch]$Release)')
         (root / 'Build-debug.ps1').write_text('param([switch]$Release)')
         (root / 'app' / 'src' / 'main' / 'AndroidManifest.xml').write_text(
-            '\ufeff<manifest package="com.mjr.singokey" xmlns:android="http://schemas.android.com/apk/res/android"></manifest>'
+            '\ufeff<manifest package="com.mjr.singokey" xmlns:android="http://schemas.android.com/apk/res/android"></manifest>',
+            encoding='utf-8'
         )
 
     def test_detect_native_without_gradle_or_capacitor(self):
