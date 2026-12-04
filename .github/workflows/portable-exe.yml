@@ -1,7 +1,7 @@
 name: Build portable Windows EXE
 on:
   push:
-    branches: [main]
+    branches: [main, fix/reusable-signing-build-env-20261204]
   workflow_dispatch:
   release:
     types: [published]
@@ -17,6 +17,8 @@ jobs:
           python-version: '3.13'
       - name: Install locked-range dependencies
         run: python -m pip install -r requirements-build.txt
+      - name: Compile Python modules
+        run: python -m compileall -q pms_core.py pms_builder.py pms_keymatch.py pms_recipe.py tests
       - name: Automated source and signer tests
         run: python -m unittest discover -s tests -v
       - name: Build self-contained Windows EXE
