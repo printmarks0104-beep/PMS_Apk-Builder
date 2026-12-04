@@ -596,6 +596,18 @@ def source_package_hint(root: Path, project_type: str) -> str | None:
                 try:return validate_package_id(matches[0][1])
                 except BuildError:return None
         return None
+    if project_type=='singokey-native':
+        manifest=root/'app'/'src'/'main'/'AndroidManifest.xml'
+        if not manifest.is_file() or manifest.stat().st_size>256*1024:
+            return None
+        try:
+            content=manifest.read_text('utf-8-sig')
+        except (UnicodeError,OSError):
+            return None
+        matches=re.findall(r'<manifest\b[^>]*\bpackage\s*=\s*["\']([^"\']+)["\']',content)
+        if len(matches)!=1:return None
+        try:return validate_package_id(matches[0])
+        except BuildError:return None
     if project_type not in ('flutter','gradle','gradle-android'):
         return None
     folder=root if project_type=='gradle' else root/'android'
@@ -667,15 +679,23 @@ def detect_project(root: Path, forced: str='auto') -> str:
     if ((root/'gradlew.bat').is_file() or (root/'gradlew').is_file()) and \
        ((root/'app').is_dir() or (root/'settings.gradle').is_file() or (root/'settings.gradle.kts').is_file()):types.append('gradle')
     if (root/'android'/'gradlew.bat').is_file() or (root/'android'/'gradlew').is_file():types.append('gradle-android')
+    if (root/'Build-Windows-QA.ps1').is_file() and (root/'Build-debug.ps1').is_file() and
+            (root/'app'/'src'/'main'/'AndroidManifest.xml').is_file():
+        types.append('singokey-native')
     if forced!='auto':
         if forced not in types:raise BuildError(f'Project is not a supported {forced} repository')
         return forced
-    for choice in ('flutter','capacitor','gradle-android','gradle'):
+    for choice in ('singokey-native','flutter','capacitor','gradle-android','gradle'):
         if choice in types:return choice
-    raise BuildError('No supported Android project found (Flutter, Capacitor or Gradle Android)')
+    raise BuildError('No supported Android project found (native SINGOKEY PowerShell, Flutter, Capacitor or Gradle Android)')
 
 
 def choose_apk(root:Path) ->Path:
+    # SINGOKEY's direct Java/NDK builder emits an already release-signed
+    # APK outside the standard Gradle outputs directory.
+    native=root/'dist'/'SINGOKEY-NEXT-release.apk'
+    if native.is_file():
+        return native.resolve()
     candidates=[p for p in root.rglob('*.apk') if p.is_file() and ('release' in p.name.lower() or 'release' in '/'.join(p.parts[-5:]).lower())
                 and ('outputs' in p.parts or 'flutter-apk' in p.parts)
                 and 'test' not in p.name.lower() and not p.name.lower().endswith('-androidtest.apk')]
@@ -689,7 +709,21 @@ def choose_apk(root:Path) ->Path:
 
 
 def build_source(root:Path, project_type:str, log=None, env=None, sdk_root=None, recipe=None, recipe_step_env=None):
-    if project_type=='flutter':
+    if project_type=='singokey-native':
+        if os.name!='nt':
+            raise BuildError('SINGOKEY native release builder requires Windows PowerShell.')
+        if not env or not all(env.get(x) for x in
+                ('SINGOKEY_RELEASE_STORE_PASSWORD','SINGOKEY_RELEASE_KEY_PASSWORD')):
+            raise BuildError('Verified production signing credentials were not supplied to native release build.')
+        for name in ('SINGOKEY_RELEASE_KEYSTORE','SINGOKEY_RELEASE_ALIAS'):
+            if not env.get(name):raise BuildError('Missing verified native release signing setting: '+name)
+        script=root/'Build-Windows-QA.ps1'
+        run([tool('powershell.exe'),'-NoProfile','-NonInteractive',
+             '-ExecutionPolicy','RemoteSigned','-File',str(script),
+             '-NoExplorer','-Release','-ReleaseKeyStore',env['SINGOKEY_RELEASE_KEYSTORE'],
+             '-ReleaseKeyAlias',env['SINGOKEY_RELEASE_ALIAS']],
+            cwd=root,env=env,log=log)
+    elif project_type=='flutter':
         # Dependency resolution does not need private signing credentials.
         run([tool('flutter'),'pub','get'],cwd=root,log=log,env=env)
         # Flutter invokes Gradle itself. Forward the recipe's verified signing
@@ -825,6 +859,21 @@ def create_release(repo:str,branch:str,output:Path,vault:SigningVault, *,
         else:
             preflight_signer(src,kind,vault,expected_package=expected_package,
                              allow_new_key=allow_new_key,log=log)
+        # The native Java/NDK build signs within its own release script.
+        # Resolve the permanent production identity BEFORE building so the
+        # script never falls back to the development debug.keystore.
+        native_identity=None
+        if kind=='singokey-native':
+            native_package=source_package_hint(src,kind)
+            if not native_package:
+                raise BuildError('Native manifest package could not be determined safely')
+            native_identity=vault.load(native_package)
+            if not native_identity:
+                if not allow_new_key:
+                    raise BuildError('Import the original production signer before starting native compilation.')
+                native_identity=vault.create(native_package,confirm=True)
+                if log:log('First-time production release signer saved. Export an encrypted signing backup.')
+
         # Only expose per-repository secrets to this repository's build commands,
         # not to clone/git or unrelated projects. Build scripts are trusted code.
         saved=SecretVault().values(repo_url)
@@ -834,6 +883,13 @@ def create_release(repo:str,branch:str,output:Path,vault:SigningVault, *,
         selected_sdk=sdk['aapt'].parent.parent.parent
         build_env['ANDROID_HOME']=str(selected_sdk)
         build_env['ANDROID_SDK_ROOT']=str(selected_sdk)
+        if native_identity:
+            build_env.update({
+                'SINGOKEY_RELEASE_KEYSTORE':str(native_identity.keystore),
+                'SINGOKEY_RELEASE_ALIAS':native_identity.alias,
+                'SINGOKEY_RELEASE_STORE_PASSWORD':native_identity.password,
+                'SINGOKEY_RELEASE_KEY_PASSWORD':native_identity.password,
+            })
         recipe_step_env=None
         if recipe:
             build_env['CM_BRANCH']=branch
@@ -851,7 +907,7 @@ def create_release(repo:str,branch:str,output:Path,vault:SigningVault, *,
             except RecipeError as exc:raise BuildError(str(exc)) from exc
         def sanitized_log(message):
             line=str(message)
-            for value in list(saved.values())+([identity.password] if recipe and identity else []):
+            for value in list(saved.values())+([identity.password] if recipe and identity else [])+([native_identity.password] if native_identity else []):
                 if value:line=line.replace(value,'[REDACTED]')
             if log:log(line)
         build_kwargs={'log':sanitized_log,'env':build_env,'sdk_root':selected_sdk}
@@ -876,7 +932,16 @@ def create_release(repo:str,branch:str,output:Path,vault:SigningVault, *,
         output=Path(output).expanduser().resolve()
         filename=f'{safe_tag(pkg)}-{safe_tag(branch)}-{sha[:12]}.apk'
         dest=output/filename
-        digest=signed_apk(apk,pkg,identity,dest,sdk,log=log)
+        if kind=='singokey-native':
+            # The native script has already signed the APK. Do not zipalign,
+            # mutate, or re-sign it: verify the original certificate and copy.
+            verify_signer_against_original_apk(apk,pkg,vault,sdk=sdk)
+            dest.parent.mkdir(parents=True,exist_ok=True)
+            if dest.exists():raise BuildError('Destination APK already exists; refusing overwrite')
+            shutil.copyfile(apk,dest)
+            digest=sha256_file(dest)
+        else:
+            digest=signed_apk(apk,pkg,identity,dest,sdk,log=log)
         try:
             if recipe:
                 try:verify_recipe_apk_contents(recipe,dest)
