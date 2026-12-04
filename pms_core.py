@@ -679,8 +679,9 @@ def detect_project(root: Path, forced: str='auto') -> str:
     if ((root/'gradlew.bat').is_file() or (root/'gradlew').is_file()) and \
        ((root/'app').is_dir() or (root/'settings.gradle').is_file() or (root/'settings.gradle.kts').is_file()):types.append('gradle')
     if (root/'android'/'gradlew.bat').is_file() or (root/'android'/'gradlew').is_file():types.append('gradle-android')
-    if (root/'Build-Windows-QA.ps1').is_file() and (root/'Build-debug.ps1').is_file() and
-            (root/'app'/'src'/'main'/'AndroidManifest.xml').is_file():
+    if ((root/'Build-Windows-QA.ps1').is_file() and
+            (root/'Build-debug.ps1').is_file() and
+            (root/'app'/'src'/'main'/'AndroidManifest.xml').is_file()):
         types.append('singokey-native')
     if forced!='auto':
         if forced not in types:raise BuildError(f'Project is not a supported {forced} repository')
