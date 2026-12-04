@@ -1,5 +1,14 @@
 # PMS APK Builder
 
+## Production release signing (not debug keys)
+
+PMS generates a dedicated **RSA-3072, SHA256withRSA PKCS#12 release signing key** through JDK `keytool` only when **Allow NEW signing key** is explicitly approved for a truly new application. The generated alias is `pmsrelease`; it is **not** the Android Studio `androiddebugkey` or `debug.keystore`. The key is protected in the Windows DPAPI signing vault and automatically reused for subsequent builds with the same package ID.
+
+The release signing path refuses to import or reuse certificates whose subject identifies them as **CN=Android Debug**, and verifies the signed output certificate fingerprint and package ID. For an app already published or installed, import its **original release keystore** rather than generating a new identity. Google Play App Signing apps must retain the correct **upload key** and follow Play's managed app-signing rules; a fresh unrelated key cannot be used to update an installed app signed by another certificate.
+
+Signing requirements differ by app project. A repository with custom Gradle/Flutter signing setup should supply a trusted PMS build recipe; the verified signer environment is now forwarded to Flutter release builds as well as Gradle. APK generation still requires a local Android SDK/JDK and a successful source build. Tests and source changes alone do not prove that a production APK was built.
+
+
 **Portable Android APK builder for supported GitHub repositories.** It contains no project keys, private content, payment overrides, hard-coded repository, or approved branch list. You select the repository and branch at run time. All builds take place in a temporary isolated checkout and the GitHub source remains untouched.
 
 ## Get the portable Windows EXE
