@@ -179,6 +179,10 @@ def keytool_certificate(keystore: Path, alias: str, password: str) -> str:
     out = run([tool('keytool'), '-list', '-v', '-storetype', 'PKCS12',
                '-keystore', str(keystore), '-alias', alias,
                '-storepass:env', 'PMS_SIGNING_PASSWORD'], env=env, capture=True)
+    # A debug keystore is not a production release identity, even if the
+    # password, alias and certificate fingerprint are otherwise valid.
+    if re.search(r'(?im)^\\s*(?:Owner|Subject):\\s*[^\\r\\n]*\\bCN\\s*=\\s*Android Debug\\b', out):
+        raise BuildError('Android DEBUG signing certificate detected. Import or generate a dedicated RELEASE signing key; never publish with the debug key.')
     m = re.search(r'SHA256:\s*([0-9A-Fa-f:]{64,95})', out)
     if not m:
         raise BuildError('Cannot obtain certificate SHA-256 from keystore')
