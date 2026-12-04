@@ -1,5 +1,13 @@
 # PMS APK Builder
 
+## Automatic project detection and native build adapters
+
+Keep **Project type = auto**. PMS detects Flutter, Capacitor, Gradle (root or Android subfolder), and the SING'OKEY custom Windows Java/NDK layout. For this custom native project, the repository's trusted `Build-Windows-QA.ps1 -Release` route is used: PMS supplies the persistent production PKCS12 signing identity through child-process environment variables, verifies the existing signed APK, and copies it without re-signing. It never selects `Build-debug.ps1` as a release command and never converts native assets into an incomplete Gradle project.
+
+The native SING'OKEY release route requires Windows PowerShell, JDK, Python, SDK Platform/Build Tools **35.0.0**, NDK **28.2.13676358** and CMake **3.22.1** (in addition to the SDK Build Tools the PMS UI initially detects). The repository's own script detects and, with normal SDK license review, installs missing supported Android packages. A first public release can create a dedicated reusable release certificate only with explicit first-release approval; **an app previously distributed with a production certificate must reuse its original keystore**. If the repository cannot be recognized, PMS refuses the build instead of inventing a migration or producing a broken APK.
+
+The explicit CLI project type is `--type singokey-native`; the recommended GUI setting is `auto`. No project source conversion is required. Adding other custom-native projects should be done through vetted adapters or declarative recipes with a verified signed output, rather than treating their native source as a Gradle wrapper project.
+
 ## Production release signing (not debug keys)
 
 PMS generates a dedicated **RSA-3072, SHA256withRSA PKCS#12 release signing key** through JDK `keytool` only when **Allow NEW signing key** is explicitly approved for a truly new application. The generated alias is `pmsrelease`; it is **not** the Android Studio `androiddebugkey` or `debug.keystore`. The key is protected in the Windows DPAPI signing vault and automatically reused for subsequent builds with the same package ID.
