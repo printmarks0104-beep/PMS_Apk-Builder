@@ -85,7 +85,7 @@ def command_line() -> int:
     a.add_argument('--recipe-profile',default='auto',help='selected repository build profile')
     a.add_argument('--recipe-file',help='approved local .pms-apk.json file for repositories without one')
     a.add_argument('--output',default=default_output());a.add_argument('--sdk',help='Android SDK root directory');a.add_argument('--type',default='auto',
-        choices=('auto','flutter','capacitor','gradle','gradle-android'))
+        choices=('auto','singokey-native','flutter','capacitor','gradle','gradle-android'))
     a.add_argument('--package',help='expected Android package ID; rejects wrong Customer/Developer build variant')
     a.add_argument('--authorize-new-signing-key',action='store_true',
        help='first-time signer ONLY; do not use for an already released app')
@@ -260,7 +260,7 @@ class PMSApp:
         ttk.Button(g,text='Select recipe file',command=self.choose_recipe).grid(row=2,column=2,**pad)
         ttk.Label(g,text='Project type').grid(row=3,column=0,sticky='w',**pad)
         ttk.Combobox(g,textvariable=self.project_type,state='readonly',values=[
-            'auto','flutter','capacitor','gradle','gradle-android']).grid(row=3,column=1,sticky='ew',**pad)
+            'auto','singokey-native','flutter','capacitor','gradle','gradle-android']).grid(row=3,column=1,sticky='ew',**pad)
         ttk.Label(g,text='APK output').grid(row=4,column=0,sticky='w',**pad)
         ttk.Entry(g,textvariable=self.output).grid(row=4,column=1,sticky='ew',**pad)
         ttk.Button(g,text='Browse',command=self.choose_output).grid(row=4,column=2,**pad)
