@@ -13,17 +13,17 @@ import pms_core as core
 
 class ReleaseSignerValidationTests(unittest.TestCase):
     def test_debug_certificate_rejected(self):
-        sample = ("Alias name: androiddebugkey\\nOwner: CN=Android Debug, O=Android, C=US\\n"
+        sample = ("Alias name: androiddebugkey\nOwner: CN=Android Debug, O=Android, C=US\n"
                   "SHA256: " + ":".join(["AA"] * 32))
-        with patch.object(core, 'tool', return_value='keytool'), \\
+        with patch.object(core, 'tool', return_value='keytool'), \
              patch.object(core, 'run', return_value=sample):
             with self.assertRaisesRegex(core.BuildError, 'DEBUG signing certificate'):
                 core.keytool_certificate(Path('debug.keystore'), 'androiddebugkey', 'unused')
 
     def test_release_certificate_accepted(self):
         fingerprint = "ab" * 32
-        sample = "Owner: CN=PrintMarks Release, O=PrintMarks\\nSHA256: " + ":".join(["AB"] * 32)
-        with patch.object(core, 'tool', return_value='keytool'), \\
+        sample = "Owner: CN=PrintMarks Release, O=PrintMarks\nSHA256: " + ":".join(["AB"] * 32)
+        with patch.object(core, 'tool', return_value='keytool'), \
              patch.object(core, 'run', return_value=sample):
             self.assertEqual(core.keytool_certificate(Path('release.p12'), 'release', 'unused'),
                              fingerprint)
