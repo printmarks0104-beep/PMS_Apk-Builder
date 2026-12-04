@@ -686,8 +686,14 @@ def choose_apk(root:Path) ->Path:
 
 def build_source(root:Path, project_type:str, log=None, env=None, sdk_root=None, recipe=None, recipe_step_env=None):
     if project_type=='flutter':
+        # Dependency resolution does not need private signing credentials.
         run([tool('flutter'),'pub','get'],cwd=root,log=log,env=env)
-        run([tool('flutter'),'build','apk','--release'],cwd=root,log=log,env=env)
+        # Flutter invokes Gradle itself. Forward the recipe's verified signing
+        # environment at build time, just as the direct Gradle path does.
+        if recipe:
+            run_recipe_stage(recipe,'beforeGradle',root,recipe_step_env or env,tool,run,log=log)
+        flutter_env=recipe_step_env if recipe else env
+        run([tool('flutter'),'build','apk','--release'],cwd=root,log=log,env=flutter_env)
     elif project_type=='capacitor':
         if not (root/'package-lock.json').is_file():
             raise BuildError('Capacitor requires package-lock.json for reproducible npm ci')
