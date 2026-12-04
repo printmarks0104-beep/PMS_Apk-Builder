@@ -29,6 +29,58 @@ class ReleaseSignerValidationTests(unittest.TestCase):
                              fingerprint)
 
 
+class NativeProjectAdapterTests(unittest.TestCase):
+    def make_source(self, root):
+        (root / 'app' / 'src' / 'main').mkdir(parents=True)
+        (root / 'Build-Windows-QA.ps1').write_text('param([switch]$Release)')
+        (root / 'Build-debug.ps1').write_text('param([switch]$Release)')
+        (root / 'app' / 'src' / 'main' / 'AndroidManifest.xml').write_text(
+            '\ufeff<manifest package="com.mjr.singokey" xmlns:android="http://schemas.android.com/apk/res/android"></manifest>'
+        )
+
+    def test_detect_native_without_gradle_or_capacitor(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.make_source(root)
+            self.assertEqual(core.detect_project(root), 'singokey-native')
+            self.assertEqual(core.source_package_hint(root, 'singokey-native'), 'com.mjr.singokey')
+            self.assertIsNone(core.source_package_hint(root, 'capacitor'))
+
+    def test_native_output_selected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            p = root / 'dist' / 'SINGOKEY-NEXT-release.apk'
+            p.parent.mkdir()
+            p.write_bytes(b'fixture')
+            self.assertEqual(core.choose_apk(root), p.resolve())
+
+    def test_native_never_runs_without_release_credentials(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.make_source(root)
+            with self.assertRaisesRegex(core.BuildError, 'production signing credentials'):
+                core.build_source(root, 'singokey-native', env={})
+
+    def test_native_dispatch_uses_release_not_debug(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.make_source(root)
+            env = {
+                'SINGOKEY_RELEASE_KEYSTORE': str(root / 'original.p12'),
+                'SINGOKEY_RELEASE_ALIAS': 'pmsrelease',
+                'SINGOKEY_RELEASE_STORE_PASSWORD': 'test-secret',
+                'SINGOKEY_RELEASE_KEY_PASSWORD': 'test-secret',
+            }
+            with patch.object(core.os, 'name', 'nt'), patch.object(
+                    core, 'tool', return_value='powershell.exe'), patch.object(core, 'run') as execute:
+                core.build_source(root, 'singokey-native', env=env)
+            arguments = execute.call_args.args[0]
+            self.assertIn('-Release', arguments)
+            self.assertIn('-NonInteractive', arguments)
+            self.assertNotIn('Build-debug.ps1', str(arguments))
+            self.assertEqual(execute.call_args.kwargs['env'], env)
+
+
 class ValidatorTests(unittest.TestCase):
     def test_github_url_canonical(self):
         self.assertEqual(core.validate_repo('https://github.com/owner/my-app'),
