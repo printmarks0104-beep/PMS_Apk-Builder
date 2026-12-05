@@ -29,6 +29,41 @@ class ReleaseSignerValidationTests(unittest.TestCase):
                              fingerprint)
 
 
+class AutoSignerSearchTests(unittest.TestCase):
+    def test_cross_profile_search_is_disabled_outside_windows(self):
+        with patch.object(core.os, 'name', 'posix'):
+            self.assertEqual(core.other_windows_profile_key_roots(), [])
+            self.assertEqual(core.find_other_profile_signer_metadata('com.mjr.singokey'), [])
+
+    def test_auto_search_deduplicates_roots(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.object(core, 'default_key_search_roots', return_value=[root, root]), \
+                 patch.object(core, 'other_windows_profile_key_roots', return_value=[root]):
+                self.assertEqual(core.automatic_signer_search_roots(), [root])
+
+    def test_detects_other_profile_metadata_without_decrypting(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'Users' / 'Administrator' / 'AppData' / 'Local' / 'PMS-Apk-Builder' / 'signing'
+            signer = root / 'com.mjr.singokey'
+            signer.mkdir(parents=True)
+            (signer / 'identity.json').write_text(json.dumps({
+                'package': 'com.mjr.singokey', 'fingerprint': 'a' * 64,
+                'format': 1
+            }), encoding='utf-8')
+            with patch.object(core.os, 'name', 'nt'), \
+                 patch.object(core, 'other_windows_profile_key_roots', return_value=[root]):
+                found = core.find_other_profile_signer_metadata('com.mjr.singokey')
+            self.assertEqual(found, [(signer / 'identity.json', 'a' * 64)])
+
+    def test_other_profile_vault_never_automatically_decrypts(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.object(core, 'other_windows_profile_key_roots', return_value=[root]), \
+                 patch.object(core, 'dpapi_decrypt', side_effect=AssertionError('must not unlock')):
+                core.automatic_signer_search_roots()
+
+
 class NativeProjectAdapterTests(unittest.TestCase):
     def make_source(self, root):
         (root / 'app' / 'src' / 'main').mkdir(parents=True)
