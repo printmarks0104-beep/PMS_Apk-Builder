@@ -440,8 +440,11 @@ class PMSApp:
                              f'{len(context.other_candidates)} candidate signing files requiring owner verification.')
                     if context.scan_limited:
                         self.log('Search limit reached. Add a focused key folder to scan more locations.')
-                    self.root.after(0,lambda:self.show_key_match_results(context))
-                    return
+                    if context.matches or context.other_candidates:
+                        self.root.after(0,lambda:self.show_key_match_results(context))
+                    raise BuildError('Original signer not yet available in this Windows account. '
+                        'Automatic scan completed; recover or import the correct original signing key. '
+                        'No APK built and no replacement signing key created.')
                 self.log('AUTO PREFLIGHT: verified original production signer available; continuing build.')
             r=create_release(repo,branch,Path(output),vault,project_type=kind,
                              allow_new_key=authorize,log=self.log,sdk_root=self.sdk_root.get(),
