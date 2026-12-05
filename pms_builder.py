@@ -414,7 +414,36 @@ class PMSApp:
         selected_profile=self.recipe_profile.get().strip() or 'auto'
         selected_recipe_file=self.recipe_file.get().strip()
         def task():
-            r=create_release(repo,branch,Path(output),SigningVault(),project_type=kind,
+            import pms_core
+            vault=SigningVault()
+            # One BUILD click performs the same signer preflight as Auto-match.
+            # Never create or overwrite an identity merely because discovery
+            # finds a likely file, and never try passwords without approval.
+            if not authorize:
+                folders=pms_core.automatic_signer_search_roots()
+                folders.extend(load_key_search_folders())
+                context=inspect_selected_branch(repo,branch,recipe_profile=selected_profile,
+                    recipe_file=Path(selected_recipe_file) if selected_recipe_file else None,
+                    expected_package=self.package.get().strip() or None,
+                    vault=vault,folders=folders,log=self.log)
+                if not context.saved_signer_matches:
+                    self.log('AUTO PREFLIGHT: current Windows user has no usable signer for '+
+                             (context.package or '(unknown package)')+'.')
+                    if context.package:
+                        other=pms_core.find_other_profile_signer_metadata(context.package)
+                        for metadata_path, fingerprint in other:
+                            self.log('OTHER WINDOWS PROFILE: signing identity detected at '+
+                                     str(metadata_path.parent)+' (certificate '+fingerprint[:16]+
+                                     '...). Its DPAPI password cannot be unlocked from this account. '
+                                     'Restore an encrypted .pmskey backup in this account.')
+                    self.log(f'AUTO SEARCH: {len(context.matches)} certificate matches; '
+                             f'{len(context.other_candidates)} candidate signing files requiring owner verification.')
+                    if context.scan_limited:
+                        self.log('Search limit reached. Add a focused key folder to scan more locations.')
+                    self.root.after(0,lambda:self.show_key_match_results(context))
+                    return
+                self.log('AUTO PREFLIGHT: verified original production signer available; continuing build.')
+            r=create_release(repo,branch,Path(output),vault,project_type=kind,
                              allow_new_key=authorize,log=self.log,sdk_root=self.sdk_root.get(),
                              expected_package=self.package.get().strip() or None,
                              recipe_profile=selected_profile,
