@@ -21,7 +21,7 @@ from urllib.parse import urlparse
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pms_recipe import RecipeError, load_recipe, recipe_env, run_recipe_stage, verify_recipe_apk_contents
 
-VERSION = '0.1.6'
+VERSION = '0.1.7'
 BACKUP_AAD = b'PMS-APK-BUILDER-KEY-BACKUP-V1'
 PKG_RE = re.compile(r'^[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)+$')
 BRANCH_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._/-]{0,198}$')
@@ -691,6 +691,54 @@ def detect_project(root: Path, forced: str='auto') -> str:
     raise BuildError('No supported Android project found (native SINGOKEY PowerShell, Flutter, Capacitor or Gradle Android)')
 
 
+# Explicit native variants are intentionally separate from repository-defined recipes.
+NATIVE_PROFILES = {
+    'singokey-customer': ('com.mjr.singokey', 'SINGOKEY-NEXT-release.apk', 'live'),
+    'singokey-developer': ('com.mjr.singokey.debug', 'SINGOKEY-NEXT-debug.apk', 'developer'),
+    'singokey-sandbox': ('com.mjr.singokey.sandbox', 'SINGOKEY-NEXT-sandbox.apk', 'test'),
+}
+SANDBOX_ENDPOINT = 'https://lbxowimckjbmqfobjqlw.supabase.co/functions/v1/karaokey-payments'
+
+def native_profile(root: Path, selected: str):
+    """Fail closed before resolving a signer or executing a build script."""
+    if selected not in NATIVE_PROFILES:
+        return None
+    package, filename, mode = NATIVE_PROFILES[selected]
+    if detect_project(root) != 'singokey-native' or source_package_hint(root, 'singokey-native') != 'com.mjr.singokey':
+        raise BuildError('This profile requires the native SINGOKEY source repository.')
+    script = (root/'Build-debug.ps1').read_text('utf-8-sig')
+    if mode == 'developer' and 'com.mjr.singokey.debug' not in script:
+        raise BuildError('Selected branch does not support the separate Developer package.')
+    if mode == 'test':
+        wrapper=(root/'Build-Windows-QA.ps1').read_text('utf-8-sig')
+        if not re.search(r'\[switch\]\s*\$Sandbox\b',script,re.I) or not re.search(r'\[switch\]\s*\$Sandbox\b',wrapper,re.I):
+            raise BuildError('Payment Test unavailable: selected branch must implement -Sandbox and its test-only checkout client.')
+        if 'com.mjr.singokey.sandbox' not in script:
+            raise BuildError('Payment Test unavailable: sandbox package not declared by source.')
+    return package, filename, mode
+
+def verify_native_profile_apk(apk: Path, profile, sdk: dict[str,Path]):
+    package, _, mode = profile
+    badging=run([str(sdk['aapt']),'dump','badging',str(apk)],capture=True)
+    if apk_package(apk,sdk) != package:
+        raise BuildError('Native variant package mismatch; refusing output')
+    debug=bool(re.search(r'^application-debuggable\b',badging,re.M))
+    if debug != (mode=='developer'):
+        raise BuildError('Unexpected debuggable flag for selected native variant')
+    if mode=='test':
+        # A source-owned build must emit this immutable test profile asset.
+        # This is a contract check, not proof that the checkout UI functions.
+        try:
+            with zipfile.ZipFile(apk) as archive:
+                info=archive.getinfo('assets/payment-profile.json')
+                if info.file_size>4096:raise ValueError('oversized profile')
+                config=json.loads(archive.read(info))
+            if config != {'mode':'test','endpoint':SANDBOX_ENDPOINT,'amountMinor':9900,
+                          'currency':'PHP','product':'TV_LIFETIME'}:
+                raise ValueError('wrong profile')
+        except (KeyError,ValueError,OSError,zipfile.BadZipFile) as exc:
+            raise BuildError('Payment Test APK lacks the exact test-only payment profile; refusing output') from exc
+
 def choose_apk(root:Path) ->Path:
     # SINGOKEY's direct Java/NDK builder emits an already release-signed
     # APK outside the standard Gradle outputs directory.
@@ -709,10 +757,15 @@ def choose_apk(root:Path) ->Path:
     return next(iter(uniq))
 
 
-def build_source(root:Path, project_type:str, log=None, env=None, sdk_root=None, recipe=None, recipe_step_env=None):
+def build_source(root:Path, project_type:str, log=None, env=None, sdk_root=None, recipe=None, recipe_step_env=None, native_variant=None):
     if project_type=='singokey-native':
         if os.name!='nt':
             raise BuildError('SINGOKEY native release builder requires Windows PowerShell.')
+        if native_variant and native_variant[2]=='developer':
+            run([tool('powershell.exe'),'-NoProfile','-NonInteractive',
+                 '-ExecutionPolicy','RemoteSigned','-File',str(root/'Build-Windows-QA.ps1'),'-NoExplorer'],
+                cwd=root,env=env,log=log)
+            return
         if not env or not all(env.get(x) for x in
                 ('SINGOKEY_RELEASE_STORE_PASSWORD','SINGOKEY_RELEASE_KEY_PASSWORD')):
             raise BuildError('Verified production signing credentials were not supplied to native release build.')
@@ -721,7 +774,8 @@ def build_source(root:Path, project_type:str, log=None, env=None, sdk_root=None,
         script=root/'Build-Windows-QA.ps1'
         run([tool('powershell.exe'),'-NoProfile','-NonInteractive',
              '-ExecutionPolicy','RemoteSigned','-File',str(script),
-             '-NoExplorer','-Release','-ReleaseKeyStore',env['SINGOKEY_RELEASE_KEYSTORE'],
+             '-NoExplorer',('-Sandbox' if native_variant and native_variant[2]=='test' else '-Release'),
+             '-ReleaseKeyStore',env['SINGOKEY_RELEASE_KEYSTORE'],
              '-ReleaseKeyAlias',env['SINGOKEY_RELEASE_ALIAS']],
             cwd=root,env=env,log=log)
     elif project_type=='flutter':
@@ -763,7 +817,7 @@ def build_source(root:Path, project_type:str, log=None, env=None, sdk_root=None,
         raise BuildError('Unsupported project type')
 
 
-def signed_apk(source_apk:Path, package:str, identity:Identity, dest:Path, sdk:dict[str,Path],log=None):
+def signed_apk(source_apk:Path, package:str, identity:Identity, dest:Path, sdk:dict[str,Path],log=None, *, page16=False):
     if canonical_id(package)!=identity.package:
         raise BuildError('APK package does not match the signing identity')
     if dest.exists():raise BuildError('Destination APK already exists; refusing overwrite')
@@ -771,7 +825,8 @@ def signed_apk(source_apk:Path, package:str, identity:Identity, dest:Path, sdk:d
     with tempfile.TemporaryDirectory(prefix='pms-sign-apk-') as td:
         aligned=Path(td)/'aligned.apk'
         staging=Path(td)/'signed.apk'
-        run([str(sdk['zipalign']),'-f','-p','4',str(source_apk),str(aligned)],log=log)
+        align_args=['-P','16'] if page16 else ['-p']
+        run([str(sdk['zipalign']),'-f',*align_args,'4',str(source_apk),str(aligned)],log=log)
         env=os.environ.copy();env['PMS_SIGNING_PASSWORD']=identity.password
         run([str(sdk['apksigner']),'sign','--ks',str(identity.keystore),
              '--ks-key-alias',identity.alias,'--ks-pass','env:PMS_SIGNING_PASSWORD',
@@ -830,6 +885,13 @@ def create_release(repo:str,branch:str,output:Path,vault:SigningVault, *,
         try:recipe=load_recipe(src,recipe_profile,external_file=recipe_file)
         except RecipeError as exc:raise BuildError(str(exc)) from exc
         kind=detect_project(src,project_type)
+        variant=native_profile(src,recipe_profile)
+        if variant and recipe:
+            raise BuildError('Native variant cannot be combined with a separate recipe.')
+        if variant and expected_package and expected_package.lower()!=variant[0].lower():
+            raise BuildError('Requested package differs from selected native variant.')
+        if variant and variant[2]=='live' and allow_new_key:
+            raise BuildError('Customer profile requires the existing production signer. Turn off new-key creation.')
         if recipe and recipe.project_type!=kind:
             raise BuildError('Recipe project type does not match detected Android project')
         if recipe and expected_package and expected_package.lower()!=recipe.package.lower():
@@ -857,7 +919,7 @@ def create_release(repo:str,branch:str,output:Path,vault:SigningVault, *,
                 # even if later compilation fails; retries must reuse this certificate.
                 identity=vault.create(recipe.package,confirm=True)
                 if log:log('New signing identity saved for '+recipe.package+'; export an encrypted backup.')
-        else:
+        elif not variant:
             preflight_signer(src,kind,vault,expected_package=expected_package,
                              allow_new_key=allow_new_key,log=log)
         # The native Java/NDK build signs within its own release script.
@@ -865,7 +927,7 @@ def create_release(repo:str,branch:str,output:Path,vault:SigningVault, *,
         # script never falls back to the development debug.keystore.
         native_identity=None
         if kind=='singokey-native':
-            native_package=source_package_hint(src,kind)
+            native_package=variant[0] if variant else source_package_hint(src,kind)
             if not native_package:
                 raise BuildError('Native manifest package could not be determined safely')
             native_identity=vault.load(native_package)
@@ -873,18 +935,30 @@ def create_release(repo:str,branch:str,output:Path,vault:SigningVault, *,
                 if not allow_new_key:
                     raise BuildError('Import the original production signer before starting native compilation.')
                 native_identity=vault.create(native_package,confirm=True)
-                if log:log('First-time production release signer saved. Export an encrypted signing backup.')
+                if log:log('First-time signer saved for '+native_package+'. Export an encrypted signing backup.')
+            if variant:
+                for other in NATIVE_PROFILES.values():
+                    if other[0]==native_package:continue
+                    existing=vault.load(other[0])
+                    if existing and existing.fingerprint==native_identity.fingerprint:
+                        raise BuildError('Native variants must have distinct signing certificates.')
 
         # Only expose per-repository secrets to this repository's build commands,
         # not to clone/git or unrelated projects. Build scripts are trusted code.
-        saved=SecretVault().values(repo_url)
-        build_env=os.environ.copy();build_env.update(saved)
+        isolated=bool(variant and variant[2]!='live')
+        saved={} if isolated else SecretVault().values(repo_url)
+        build_env=os.environ.copy()
+        if isolated:
+            for name in list(build_env):
+                if name.startswith(('SINGOKEY_RELEASE_','KARAOKEY_','PAYMONGO_','SUPABASE_','CM_KEY','PMS_SIGNING_')):
+                    build_env.pop(name,None)
+        build_env.update(saved)
         # The detected build-tools directory alone is insufficient for Gradle:
         # explicitly advertise the SDK root to the entire build chain.
         selected_sdk=sdk['aapt'].parent.parent.parent
         build_env['ANDROID_HOME']=str(selected_sdk)
         build_env['ANDROID_SDK_ROOT']=str(selected_sdk)
-        if native_identity:
+        if native_identity and not (variant and variant[2]=='developer'):
             build_env.update({
                 'SINGOKEY_RELEASE_KEYSTORE':str(native_identity.keystore),
                 'SINGOKEY_RELEASE_ALIAS':native_identity.alias,
@@ -915,8 +989,11 @@ def create_release(repo:str,branch:str,output:Path,vault:SigningVault, *,
         if recipe:
             build_kwargs['recipe']=recipe
             build_kwargs['recipe_step_env']=recipe_step_env
+        if variant:build_kwargs['native_variant']=variant
         build_source(src,kind,**build_kwargs)
-        apk=choose_apk(src)
+        apk=(src/'dist'/variant[1]) if variant else choose_apk(src)
+        if not apk.is_file():raise BuildError('Selected native profile produced no expected APK.')
+        if variant:verify_native_profile_apk(apk,variant,sdk)
         pkg=apk_package(apk,sdk)
         if recipe and pkg.lower()!=recipe.package.lower():
             raise BuildError('Recipe profile produced wrong Android package '+pkg+'; expected '+recipe.package)
@@ -933,7 +1010,11 @@ def create_release(repo:str,branch:str,output:Path,vault:SigningVault, *,
         output=Path(output).expanduser().resolve()
         filename=f'{safe_tag(pkg)}-{safe_tag(branch)}-{sha[:12]}.apk'
         dest=output/filename
-        if kind=='singokey-native':
+        if variant and variant[2]=='developer':
+            # Replace the checkout's ephemeral Android debug certificate with
+            # the persistent, isolated Developer identity in the encrypted vault.
+            digest=signed_apk(apk,pkg,identity,dest,sdk,log=log,page16=True)
+        elif kind=='singokey-native':
             # The native script has already signed the APK. Do not zipalign,
             # mutate, or re-sign it: verify the original certificate and copy.
             verify_signer_against_original_apk(apk,pkg,vault,sdk=sdk)
@@ -944,6 +1025,7 @@ def create_release(repo:str,branch:str,output:Path,vault:SigningVault, *,
         else:
             digest=signed_apk(apk,pkg,identity,dest,sdk,log=log)
         try:
+            if variant:verify_native_profile_apk(dest,variant,sdk)
             if recipe:
                 try:verify_recipe_apk_contents(recipe,dest)
                 except RecipeError as exc:raise BuildError(str(exc)) from exc
@@ -959,7 +1041,8 @@ def create_release(repo:str,branch:str,output:Path,vault:SigningVault, *,
             dest.unlink(missing_ok=True)
             raise
         meta={'format':1,'repo':repo_name,'branch':branch,'sourceCommit':sha,
-              'projectType':kind,'recipeProfile':recipe.profile if recipe else None,
+              'projectType':kind,'recipeProfile':recipe.profile if recipe else (recipe_profile if variant else None),
+              'paymentMode':variant[2] if variant else None,
               'package':pkg,'signerFingerprint':identity.fingerprint,
               'apk':filename,'sha256':digest,'createdUtc':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())}
         manifest=dest.with_suffix('.manifest.json')

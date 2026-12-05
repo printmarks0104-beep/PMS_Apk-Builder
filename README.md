@@ -271,3 +271,18 @@ automatically replicated. A real signed APK and device test remain required.
 **Signing-key discovery:** v0.1.5's auto-match signer functionality is retained.
 Automatic matching does not grant authorization to rotate a published
 certificate; the recipe's pinned SHA-256 still decides release eligibility.
+
+
+## SaaS-style local workspace (0.1.7)
+
+The dashboard, signing vault, workspace tools and live activity pages use the existing Tk desktop engine. No cloud build service or payment credentials are introduced.
+
+| Native SINGOKEY profile | Package | Behavior |
+| --- | --- | --- |
+| `singokey-developer` | `com.mjr.singokey.debug` | Requires a separate debug-enabled source build; saved independent signer |
+| `singokey-sandbox` | `com.mjr.singokey.sandbox` | Requires source `-Sandbox` support in both PowerShell scripts and a non-debuggable APK with the exact test payment profile |
+| `singokey-customer` | `com.mjr.singokey` | Original production signer required; never generates a replacement |
+
+Choose a profile in the dashboard or pass `--recipe-profile singokey-developer` (or another profile) in CLI build/match-keys. These modes are restricted to the native SINGOKEY source. Developer and sandbox builds do not receive the repository's saved build-secret vault. New signing identities require explicit first-install consent and cannot share saved certificates with another variant. The existing generic auto/recipe flow remains available.
+
+**Sandbox is deliberately blocked on branches without the checkout client.** The builder cannot implement billing in the target application. The upstream source must implement the sandbox switch, non-debuggable package, verified test license acceptance, and embed assets/payment-profile.json with mode=test, endpoint=https://lbxowimckjbmqfobjqlw.supabase.co/functions/v1/karaokey-payments, amountMinor=9900, currency=PHP, product=TV_LIFETIME. The builder verifies this contract but does not prove payment functionality. Production and sandbox integration require physical-device QA. Never include merchant keys in an APK.

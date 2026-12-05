@@ -1,7 +1,7 @@
 name: Build portable Windows EXE
 on:
   push:
-    branches: [main, fix/reusable-signing-build-env-20261204]
+    branches: [main, fix/reusable-signing-build-env-20261204, feature/saas-dashboard-payment-profiles-20261205]
   workflow_dispatch:
   release:
     types: [published]

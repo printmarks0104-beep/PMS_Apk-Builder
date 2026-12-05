@@ -5,6 +5,7 @@ import argparse
 import getpass
 import os
 import json
+import subprocess
 from pathlib import Path
 import queue
 import sys
@@ -17,7 +18,7 @@ from pms_core import (
     remote_branches, sdk_build_tools, tool, validate_repo, validate_branch,
     verify_signer_against_original_apk, parse_repo_selection,
     publish_github_secrets, publish_project_github_secrets, SecretVault, vault_root,
-    discover_signing_keys
+    discover_signing_keys, NATIVE_PROFILES
 )
 from pms_keymatch import inspect_selected_branch
 
@@ -222,8 +223,8 @@ class PMSApp:
     def __init__(self,root:tk.Tk):
         self.root=root
         root.title('PMS APK Builder — portable v'+VERSION)
-        root.geometry('960x810')
-        root.minsize(800,610)
+        root.geometry('1120x780')
+        root.minsize(880,620)
         self.repo=tk.StringVar()
         self.branch=tk.StringVar(value='main')
         self.output=tk.StringVar(value=default_output())
@@ -238,68 +239,159 @@ class PMSApp:
         self.package=tk.StringVar()
         self.console=queue.Queue()
         self.busy=False
+        self.last_apk=None
+        self.status=tk.StringVar(value='Ready')
+        self.profile_hint=tk.StringVar(value='Auto: use repository recipe or original customer build.')
         self.make_ui()
         root.after(90,self.consume)
 
     def make_ui(self):
-        pad={'padx':12,'pady':5}
-        frame=ttk.Frame(self.root,padding=14)
-        frame.pack(fill='both',expand=True)
-        ttk.Label(frame,text='PMS APK BUILDER',font=('Segoe UI',18,'bold')).pack(anchor='w')
-        ttk.Label(frame,text='Select any supported Android GitHub repository and branch. Build in an isolated checkout; reuse a verified signer.').pack(anchor='w',pady=(0,10))
-        g=ttk.Frame(frame);g.pack(fill='x')
-        ttk.Label(g,text='GitHub repo URL').grid(row=0,column=0,sticky='w',**pad)
-        ttk.Entry(g,textvariable=self.repo).grid(row=0,column=1,sticky='ew',**pad)
-        ttk.Button(g,text='Get branches',command=self.branches).grid(row=0,column=2,**pad)
-        ttk.Label(g,text='Branch').grid(row=1,column=0,sticky='w',**pad)
-        self.branches_cb=ttk.Combobox(g,textvariable=self.branch)
-        self.branches_cb.bind('<<ComboboxSelected>>',lambda _event:self.queue_auto_key_match())
-        self.branches_cb.grid(row=1,column=1,sticky='ew',**pad)
-        ttk.Label(g,text='Build recipe profile').grid(row=2,column=0,sticky='w',**pad)
-        ttk.Entry(g,textvariable=self.recipe_profile).grid(row=2,column=1,sticky='ew',**pad)
-        ttk.Button(g,text='Select recipe file',command=self.choose_recipe).grid(row=2,column=2,**pad)
-        ttk.Label(g,text='Project type').grid(row=3,column=0,sticky='w',**pad)
-        ttk.Combobox(g,textvariable=self.project_type,state='readonly',values=[
-            'auto','singokey-native','flutter','capacitor','gradle','gradle-android']).grid(row=3,column=1,sticky='ew',**pad)
-        ttk.Label(g,text='APK output').grid(row=4,column=0,sticky='w',**pad)
-        ttk.Entry(g,textvariable=self.output).grid(row=4,column=1,sticky='ew',**pad)
-        ttk.Button(g,text='Browse',command=self.choose_output).grid(row=4,column=2,**pad)
-        ttk.Label(g,text='Existing package ID / signer').grid(row=5,column=0,sticky='w',**pad)
-        ttk.Entry(g,textvariable=self.package).grid(row=5,column=1,sticky='ew',**pad)
-        ttk.Button(g,text='Saved keys',command=self.show_keys).grid(row=5,column=2,**pad)
-        ttk.Label(g,text='Android SDK folder').grid(row=6,column=0,sticky='w',**pad)
-        ttk.Entry(g,textvariable=self.sdk_root).grid(row=6,column=1,sticky='ew',**pad)
-        ttk.Button(g,text='Find / Select SDK',command=self.choose_sdk).grid(row=6,column=2,**pad)
-        g.columnconfigure(1,weight=1)
-        ttk.Checkbutton(frame,text='Automatically search compatible signing keys when a branch is selected',
-                        variable=self.auto_keys).pack(anchor='w',padx=12,pady=(6,0))
-        ttk.Checkbutton(frame,text='Allow NEW signing key automatically if none exists (FIRST RELEASE ONLY)',
-                        variable=self.new_key).pack(anchor='w',padx=12,pady=(8,8))
-        ttk.Label(frame,text='If a repository has custom native code, select its trusted recipe file before building.',
-                  foreground='#46556a').pack(anchor='w',padx=12)
-        ttk.Label(frame,text='Existing published app? Import its ORIGINAL signing key first. Never replace a lost signer.',
-                  foreground='#a14b16').pack(anchor='w',padx=12)
-        buttons=ttk.Frame(frame);buttons.pack(fill='x',pady=12)
-        self.buildbutton=ttk.Button(buttons,text='BUILD AND VERIFY APK',command=self.build)
-        self.buildbutton.pack(side='left',padx=(0,10))
-        for label,fn in [('Audit tools',self.audit),('Auto-match signer',self.auto_match_signer)]:
-            ttk.Button(buttons,text=label,command=fn).pack(side='left',padx=3)
-        key_buttons=ttk.Frame(frame);key_buttons.pack(fill='x',pady=(0,8))
-        for label,fn in [('Add key folder',self.add_key_folder),('Find signing keys',self.find_signing_keys),
-                         ('Import key',self.import_key),('Backup key',self.backup),
-                         ('Restore key',self.restore)]:
-            ttk.Button(key_buttons,text=label,command=fn).pack(side='left',padx=3)
-        secrets_buttons=ttk.Frame(frame);secrets_buttons.pack(fill='x',pady=(0,10))
-        ttk.Button(secrets_buttons,text='Compare signer vs old APK',
-                   command=self.verify_original_apk).pack(side='left',padx=3)
-        for label,fn in [('Save build secret',self.save_build_secret),
-                         ('Backup build secrets',self.backup_build_secrets),
-                         ('GitHub Actions secrets',self.github_secrets)]:
-            ttk.Button(secrets_buttons,text=label,command=fn).pack(side='left',padx=3)
-        ttk.Label(frame,text='Build log (no keys or passwords are displayed)').pack(anchor='w')
-        self.log_widget=tk.Text(frame,height=16,state='disabled',wrap='word',font=('Consolas',10))
-        self.log_widget.pack(fill='both',expand=True)
-        ttk.Label(frame,text='Portable EXE needs Git/JDK/Android SDK and the framework toolchain. GitHub secrets are optional and write-only.').pack(anchor='w',pady=8)
+        # SaaS-style desktop shell; all build/signing operations remain local.
+        self.root.configure(bg='#101827')
+        style=ttk.Style(self.root)
+        style.theme_use('clam')
+        style.configure('.',font=('Segoe UI',10),background='#f4f6fa',foreground='#17243b')
+        style.configure('Card.TFrame',background='#ffffff')
+        style.configure('Card.TLabel',background='#ffffff',foreground='#17243b')
+        style.configure('Title.TLabel',font=('Segoe UI',23,'bold'),foreground='#17243b')
+        style.configure('Heading.TLabel',font=('Segoe UI',13,'bold'),background='#ffffff')
+        style.configure('TButton',padding=(12,10))
+        style.configure('Accent.TButton',background='#1559d6',foreground='#ffffff',font=('Segoe UI',10,'bold'),padding=(14,12))
+        style.map('Accent.TButton',background=[('disabled','#7889a8'),('active','#114bb7')])
+        style.configure('Nav.TButton',background='#18263b',foreground='#ffffff',anchor='w',padding=(15,13))
+        style.map('Nav.TButton',background=[('active','#304969')],foreground=[('active','#ffffff')])
+        style.configure('TEntry',padding=7)
+        style.configure('TCombobox',padding=7)
+        shell=tk.Frame(self.root,bg='#101827');shell.pack(fill='both',expand=True)
+        nav=tk.Frame(shell,bg='#101827',width=192);nav.pack(side='left',fill='y');nav.pack_propagate(False)
+        tk.Label(nav,text='PMS',font=('Segoe UI',23,'bold'),bg='#101827',fg='#ffffff').pack(anchor='w',padx=18,pady=(24,0))
+        tk.Label(nav,text='APK BUILDER',font=('Segoe UI',10,'bold'),bg='#101827',fg='#9ab2d5').pack(anchor='w',padx=19,pady=(0,24))
+        main=ttk.Frame(shell,padding=18);main.pack(side='left',fill='both',expand=True)
+        top=ttk.Frame(main);top.pack(fill='x')
+        self.page_title=tk.StringVar(value='Build dashboard')
+        ttk.Label(top,textvariable=self.page_title,style='Title.TLabel').pack(side='left')
+        ttk.Label(top,textvariable=self.status).pack(side='right',padx=8)
+        ttk.Label(main,text='Local workspace  /  Isolated GitHub checkout  /  Verified signing').pack(anchor='w',pady=(3,14))
+        container=ttk.Frame(main);container.pack(fill='both',expand=True)
+        container.rowconfigure(0,weight=1);container.columnconfigure(0,weight=1)
+        self.pages={}
+        for name,title in [('build','Build dashboard'),('sign','Signing vault'),('tools','Workspace tools'),('logs','Build activity')]:
+            frame=ttk.Frame(container)
+            frame.grid(row=0,column=0,sticky='nsew')
+            self.pages[name]=(frame,title)
+            ttk.Button(nav,text=title,style='Nav.TButton',command=lambda k=name:self.show_page(k)).pack(fill='x',padx=10,pady=3)
+        tk.Label(nav,text='LOCAL • PRIVATE',bg='#101827',fg='#9ab2d5',font=('Segoe UI',9,'bold')).pack(side='bottom',pady=16)
+        tk.Label(nav,text='v'+VERSION,bg='#101827',fg='#c2d0e5').pack(side='bottom')
+        frame=self.pages['build'][0]
+        # A scrollable workspace preserves controls at compact display sizes.
+        canvas=tk.Canvas(frame,bg='#f4f6fa',highlightthickness=0)
+        scroll=ttk.Scrollbar(frame,orient='vertical',command=canvas.yview)
+        canvas.configure(yscrollcommand=scroll.set)
+        scroll.pack(side='right',fill='y');canvas.pack(side='left',fill='both',expand=True)
+        content=ttk.Frame(canvas)
+        win=canvas.create_window((0,0),window=content,anchor='nw')
+        content.bind('<Configure>',lambda e:canvas.configure(scrollregion=canvas.bbox('all')))
+        canvas.bind('<Configure>',lambda e:canvas.itemconfigure(win,width=e.width))
+        card=ttk.Frame(content,style='Card.TFrame',padding=16);card.pack(fill='x',pady=(0,12))
+        ttk.Label(card,text='01  Repository & branch',style='Heading.TLabel').pack(anchor='w',pady=(0,10))
+        g=ttk.Frame(card,style='Card.TFrame');g.pack(fill='x');g.columnconfigure(1,weight=1)
+        def field(row,label,var,action=None,action_text='',combo=None):
+            ttk.Label(g,text=label,style='Card.TLabel').grid(row=row,column=0,sticky='w',padx=(0,12),pady=5)
+            widget=ttk.Combobox(g,textvariable=var,values=combo) if combo is not None else ttk.Entry(g,textvariable=var)
+            widget.grid(row=row,column=1,sticky='ew',pady=5)
+            if action:ttk.Button(g,text=action_text,command=action).grid(row=row,column=2,padx=(8,0),pady=5,sticky='ew')
+            return widget
+        field(0,'GitHub URL',self.repo,self.branches,'Get branches')
+        self.branches_cb=field(1,'Branch',self.branch,combo=[])
+        self.branches_cb.bind('<<ComboboxSelected>>',lambda e:self.queue_auto_key_match())
+        field(2,'Project type',self.project_type,combo=['auto','singokey-native','flutter','capacitor','gradle','gradle-android']).configure(state='readonly')
+        field(3,'Output folder',self.output,self.choose_output,'Browse')
+        field(4,'Android SDK',self.sdk_root,self.choose_sdk,'Select SDK')
+        card2=ttk.Frame(content,style='Card.TFrame',padding=16);card2.pack(fill='x',pady=(0,12))
+        ttk.Label(card2,text='02  Build profile',style='Heading.TLabel').pack(anchor='w')
+        ttk.Label(card2,text='SINGOKEY variants use different application IDs and signing identities.',style='Card.TLabel').pack(anchor='w',pady=(4,10))
+        profiles=ttk.Frame(card2,style='Card.TFrame');profiles.pack(fill='x')
+        for col,(key,title,desc) in enumerate([
+            ('singokey-developer','Developer','All features unlocked'),
+            ('singokey-sandbox','Payment Test','PHP 99 simulated'),
+            ('singokey-customer','Customer','PHP 99 live')]):
+            profiles.columnconfigure(col,weight=1)
+            tile=ttk.Frame(profiles,padding=5,style='Card.TFrame');tile.grid(row=0,column=col,sticky='nsew')
+            ttk.Button(tile,text=title,command=lambda k=key:self.select_profile(k)).pack(fill='x')
+            ttk.Label(tile,text=desc,style='Card.TLabel').pack(anchor='center',pady=4)
+        self.profile_cb=ttk.Combobox(card2,textvariable=self.recipe_profile,values=['auto',*NATIVE_PROFILES])
+        self.profile_cb.pack(fill='x',pady=(6,4))
+        self.profile_cb.bind('<<ComboboxSelected>>',lambda e:self.select_profile(self.recipe_profile.get()))
+        ttk.Label(card2,textvariable=self.profile_hint,style='Card.TLabel',wraplength=610).pack(anchor='w',pady=(0,8))
+        ttk.Button(card2,text='Select custom recipe file',command=self.choose_recipe).pack(anchor='w')
+        ttk.Label(card2,text='Expected application ID',style='Card.TLabel').pack(anchor='w',pady=(10,2))
+        ttk.Entry(card2,textvariable=self.package).pack(fill='x')
+        ttk.Checkbutton(card2,text='Automatically match saved signing key',variable=self.auto_keys).pack(anchor='w',pady=4)
+        ttk.Checkbutton(card2,text='Allow first-time signing identity creation (new installs only)',variable=self.new_key).pack(anchor='w',pady=4)
+        ttk.Label(card2,text='Customer APK requires its original production signing key.',style='Card.TLabel',foreground='#92400e').pack(anchor='w')
+        actions=ttk.Frame(content);actions.pack(fill='x',pady=(0,8))
+        self.buildbutton=ttk.Button(actions,text='Build & verify APK',style='Accent.TButton',command=self.build)
+        self.buildbutton.pack(side='left',padx=(0,8))
+        ttk.Button(actions,text='Auto-match signer',command=self.auto_match_signer).pack(side='left')
+        ttk.Button(actions,text='View activity',command=lambda:self.show_page('logs')).pack(side='right')
+        def panel(key,heading,subtitle,buttons):
+            page=self.pages[key][0]
+            c=ttk.Frame(page,padding=18,style='Card.TFrame');c.pack(fill='both',expand=True)
+            ttk.Label(c,text=heading,style='Heading.TLabel').pack(anchor='w')
+            ttk.Label(c,text=subtitle,style='Card.TLabel',wraplength=630).pack(anchor='w',pady=(6,18))
+            grid=ttk.Frame(c,style='Card.TFrame');grid.pack(fill='x')
+            grid.columnconfigure(0,weight=1);grid.columnconfigure(1,weight=1)
+            for i,(label,fn) in enumerate(buttons):
+                ttk.Button(grid,text=label,command=fn).grid(row=i//2,column=i%2,sticky='ew',padx=5,pady=5)
+        panel('sign','Signing identities','Keep each APK variant isolated. Local keys stay encrypted; never replace an existing production signer.',
+              [('Saved keys',self.show_keys),('Auto-match signer',self.auto_match_signer),('Add key folder',self.add_key_folder),
+               ('Find signing keys',self.find_signing_keys),('Import key',self.import_key),('Backup key',self.backup),
+               ('Restore key',self.restore),('Compare signer vs old APK',self.verify_original_apk)])
+        panel('tools','Environment & credentials','Inspect local tools, manage encrypted build configuration, and locate verified output.',
+              [('Audit tools',self.audit),('Select Android SDK',self.choose_sdk),('Save build secret',self.save_build_secret),
+               ('Backup build secrets',self.backup_build_secrets),('GitHub Actions secrets',self.github_secrets),
+               ('Open APK output',self.open_output)])
+        logs=self.pages['logs'][0]
+        ttk.Label(logs,text='Live build log  •  credentials redacted').pack(anchor='w',pady=(0,8))
+        logframe=ttk.Frame(logs);logframe.pack(fill='both',expand=True)
+        sy=ttk.Scrollbar(logframe);sy.pack(side='right',fill='y')
+        self.log_widget=tk.Text(logframe,state='disabled',wrap='word',font=('Consolas',10),
+                                bg='#101827',fg='#e4edf9',insertbackground='#ffffff',relief='flat',padx=10,pady=10,
+                                yscrollcommand=sy.set)
+        self.log_widget.pack(fill='both',expand=True);sy.configure(command=self.log_widget.yview)
+        self.show_page('build')
+
+    def show_page(self,key):
+        page,title=self.pages[key];page.tkraise();self.page_title.set(title)
+
+    def select_profile(self,key):
+        if self.busy:
+            messagebox.showwarning('Busy','Finish the current operation before changing profiles.')
+            return
+        self.recipe_profile.set(key)
+        self.last_key_context=None;self.last_key_selection=None
+        self.new_key.set(False)
+        if key in NATIVE_PROFILES:
+            self.recipe_file.set('')
+            package,_,mode=NATIVE_PROFILES[key]
+            self.package.set(package)
+            self.project_type.set('singokey-native')
+            self.profile_hint.set({'developer':'Developer: debug-only access; persistent separate signing key.',
+                'test':'Sandbox: no real charges. Requires a branch with the test checkout client.',
+                'live':'Customer: live lifetime payment; original production signing key required.'}[mode])
+        elif key=='auto':
+            self.package.set('')
+            self.project_type.set('auto')
+            self.profile_hint.set('Auto: use repository recipe or original customer build.')
+        self.queue_auto_key_match()
+
+    def open_output(self):
+        directory=Path(self.output.get()).expanduser()
+        if not directory.is_dir():
+            messagebox.showwarning('Output','Build an APK or choose an existing folder first.')
+            return
+        if os.name=='nt':os.startfile(str(directory))
+        else:messagebox.showinfo('Output folder',str(directory))
 
     def log(self,txt):
         self.console.put(('log',str(txt)))
@@ -317,6 +409,7 @@ class PMSApp:
                     self.busy=False
                     self.buildbutton.configure(state='normal')
                     success,kind=value
+                    self.status.set('Verified APK' if success and kind=='apk' else ('Ready' if success else 'Safe stop — see activity'))
                     if success and kind=='apk':
                         messagebox.showinfo('PMS APK Builder','Signed APK built and verified.')
         except queue.Empty:pass
@@ -326,6 +419,7 @@ class PMSApp:
         if self.busy:
             messagebox.showwarning('Busy','A build or branch request is already running.');return
         self.busy=True
+        self.status.set('Working…')
         self.buildbutton.configure(state='disabled')
         def job():
             ok=False
@@ -413,10 +507,13 @@ class PMSApp:
             return
         selected_profile=self.recipe_profile.get().strip() or 'auto'
         selected_recipe_file=self.recipe_file.get().strip()
+        selected_package=self.package.get().strip() or None
+        selected_sdk=self.sdk_root.get()
+        self.show_page('logs')
         def task():
             r=create_release(repo,branch,Path(output),SigningVault(),project_type=kind,
-                             allow_new_key=authorize,log=self.log,sdk_root=self.sdk_root.get(),
-                             expected_package=self.package.get().strip() or None,
+                             allow_new_key=authorize,log=self.log,sdk_root=selected_sdk,
+                             expected_package=selected_package,
                              recipe_profile=selected_profile,
                              recipe_file=Path(selected_recipe_file) if selected_recipe_file else None)
             self.log('SUCCESS: '+r['apk'])
@@ -453,7 +550,8 @@ class PMSApp:
                  recipe_file=Path(recipe) if recipe else None,expected_package=package,
                  vault=SigningVault(),folders=folders,log=self.log)
             def finished():
-                if self.repo.get().strip()!=repo or self.branch.get().strip()!=branch:
+                if (self.repo.get().strip()!=repo or self.branch.get().strip()!=branch or
+                        (self.recipe_profile.get().strip() or 'auto')!=profile or self.recipe_file.get().strip()!=recipe):
                     self.log('Key scan finished for a previous branch. Re-run Auto-match signer.')
                     return
                 self.last_key_context=result

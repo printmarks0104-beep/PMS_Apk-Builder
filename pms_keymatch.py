@@ -124,14 +124,16 @@ def inspect_selected_branch(repo:str,branch:str, *, recipe_profile:str='auto',
         try:recipe=load_recipe(root,recipe_profile,external_file=recipe_file)
         except RecipeError as exc:raise core.BuildError(str(exc)) from exc
         kind=core.detect_project(root)
-        package=recipe.package if recipe else core.source_package_hint(root,kind)
+        variant=core.native_profile(root,recipe_profile)
+        if variant and recipe:raise core.BuildError('Native variant cannot be combined with a separate recipe.')
+        package=variant[0] if variant else (recipe.package if recipe else core.source_package_hint(root,kind))
         if expected_package:
             core.validate_package_id(expected_package)
             if package and package.lower()!=expected_package.lower():
                 raise core.BuildError('Selected package ID conflicts with the selected branch/recipe')
             package=expected_package
         expected=recipe.signer_sha256 if recipe else None
-        profile=recipe.profile if recipe else None
+        profile=recipe.profile if recipe else (recipe_profile if variant else None)
     saved=False
     if package:
         if expected:
