@@ -481,6 +481,41 @@ def default_key_search_roots(home: Path | None = None) -> list[Path]:
     return roots
 
 
+
+def other_windows_profile_key_roots(home: Path | None = None) -> list[Path]:
+    """Read-only, opt-in search locations for accessible Windows user profiles.
+
+    Never traverse whole profiles, system folders or unrelated AppData trees.
+    Other accounts' DPAPI-protected PMS vaults cannot be unlocked here: locating
+    release.p12 is diagnostic only, not permission to import or regenerate it.
+    """
+    if os.name != 'nt':
+        return []
+    home = Path(home) if home is not None else Path(os.environ.get('USERPROFILE', str(Path.home())))
+    parent = home.parent
+    if parent.name.lower() != 'users' or not parent.is_dir() or _unsafe_reparse(parent):
+        return []
+    roots = []
+    excluded = {'public', 'default', 'default user', 'all users', 'defaultappPool'.lower()}
+    try:
+        profiles = sorted(parent.iterdir(), key=lambda p: p.name.lower())
+    except (OSError, PermissionError):
+        return []
+    for profile in profiles:
+        if profile.name.lower() in excluded or os.path.normcase(str(profile)) == os.path.normcase(str(home)):
+            continue
+        if not profile.is_dir() or _unsafe_reparse(profile):
+            continue
+        for relative in ('Documents', 'Downloads', 'Desktop', '.android',
+                         'AppData/Local/PMS-Apk-Builder/signing',
+                         'AppData/Local/Printmarks',
+                         'AppData/Roaming/Printmarks'):
+            candidate = profile / relative
+            if candidate.is_dir() and not _unsafe_reparse(candidate):
+                roots.append(candidate)
+    return roots
+
+
 def _unsafe_reparse(path: Path) -> bool:
     """Avoid following shortcuts, symlinks, Windows junctions, or reparse points."""
     try:
