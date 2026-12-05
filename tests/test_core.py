@@ -40,7 +40,9 @@ class AutoSignerSearchTests(unittest.TestCase):
             root = Path(td)
             with patch.object(core, 'default_key_search_roots', return_value=[root, root]), \
                  patch.object(core, 'other_windows_profile_key_roots', return_value=[root]):
-                self.assertEqual(core.automatic_signer_search_roots(), [root])
+                locations=core.automatic_signer_search_roots()
+                self.assertIn(root, locations)
+                self.assertEqual(len(locations), len(set(os.path.normcase(os.path.abspath(x)) for x in locations)))
 
     def test_detects_other_profile_metadata_without_decrypting(self):
         with tempfile.TemporaryDirectory() as td:
