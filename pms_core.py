@@ -580,6 +580,49 @@ def discover_signing_keys(folders: list[Path] | None = None, *,
     return KeySearchResult(tuple(matches),count,limited)
 
 
+
+def automatic_signer_search_roots(*, include_other_profiles: bool = True) -> list[Path]:
+    """Inspect accessible key locations on Build, never silently unlock a key.
+
+    Find files in predictable current-user folders first. Additional configured
+    folders can be passed by the GUI. Other Windows profile paths are read-only;
+    their DPAPI-protected signer password cannot be decrypted by this account.
+    """
+    roots = list(default_key_search_roots())
+    if include_other_profiles:
+        roots.extend(other_windows_profile_key_roots())
+    unique = []
+    seen = set()
+    for item in roots:
+        signature = os.path.normcase(os.path.abspath(item))
+        if signature not in seen:
+            seen.add(signature)
+            unique.append(item)
+    return unique
+
+
+def find_other_profile_signer_metadata(package: str) -> list[tuple[Path, str]]:
+    """Locate metadata for matching package, without reading any private key."""
+    package = canonical_id(package)
+    found = []
+    if os.name != 'nt':
+        return found
+    for root in other_windows_profile_key_roots():
+        if root.name.lower() != 'signing':
+            continue
+        path = root / package / 'identity.json'
+        try:
+            if _unsafe_reparse(path) or not path.is_file() or path.stat().st_size > 8192:
+                continue
+            data = json.loads(path.read_text('utf-8'))
+            fingerprint = data.get('fingerprint')
+            if data.get('package') == package and isinstance(fingerprint, str) and re.fullmatch(r'[a-f0-9]{64}', fingerprint):
+                found.append((path, fingerprint))
+        except (OSError, PermissionError, ValueError, TypeError):
+            continue
+    return found
+
+
 def configure_gradle_sdk(gradle_dir: Path, sdk_root: Path) -> None:
     """Write local.properties only inside the disposable checked-out project."""
     gradle_dir=Path(gradle_dir)
