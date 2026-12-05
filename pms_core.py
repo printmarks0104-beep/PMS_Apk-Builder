@@ -992,7 +992,7 @@ def create_release(repo:str,branch:str,output:Path,vault:SigningVault, *,
         if variant:build_kwargs['native_variant']=variant
         build_source(src,kind,**build_kwargs)
         apk=(src/'dist'/variant[1]) if variant else choose_apk(src)
-        if not apk.is_file():raise BuildError('Selected native profile produced no expected APK.')
+        if variant and not apk.is_file():raise BuildError('Selected native profile produced no expected APK.')
         if variant:verify_native_profile_apk(apk,variant,sdk)
         pkg=apk_package(apk,sdk)
         if recipe and pkg.lower()!=recipe.package.lower():
