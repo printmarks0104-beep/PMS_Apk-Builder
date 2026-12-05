@@ -588,9 +588,15 @@ def automatic_signer_search_roots(*, include_other_profiles: bool = True) -> lis
     folders can be passed by the GUI. Other Windows profile paths are read-only;
     their DPAPI-protected signer password cannot be decrypted by this account.
     """
-    roots = list(default_key_search_roots())
+    # Prioritize high-value keystore folders before broad home searches, so
+    # entry limits do not hide a release identity under another profile.
+    home = Path.home()
+    roots = [home/'AppData'/'Local'/'PMS-Apk-Builder'/'signing',
+             home/'Documents', home/'Downloads', home/'Desktop',
+             home/'.android', home/'AppData'/'Local'/'Printmarks']
     if include_other_profiles:
         roots.extend(other_windows_profile_key_roots())
+    roots.extend(default_key_search_roots())
     unique = []
     seen = set()
     for item in roots:
