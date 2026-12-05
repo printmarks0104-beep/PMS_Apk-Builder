@@ -11,6 +11,114 @@ from unittest.mock import patch
 import pms_core as core
 
 
+class ReleaseSignerValidationTests(unittest.TestCase):
+    def test_debug_certificate_rejected(self):
+        sample = ("Alias name: androiddebugkey\nOwner: CN=Android Debug, O=Android, C=US\n"
+                  "SHA256: " + ":".join(["AA"] * 32))
+        with patch.object(core, 'tool', return_value='keytool'), patch.object(
+                core, 'run', return_value=sample):
+            with self.assertRaisesRegex(core.BuildError, 'DEBUG signing certificate'):
+                core.keytool_certificate(Path('debug.keystore'), 'androiddebugkey', 'unused')
+
+    def test_release_certificate_accepted(self):
+        fingerprint = "ab" * 32
+        sample = 'Owner: CN=PrintMarks Release, O=PrintMarks\nSHA256: ' + ':'.join(['AB'] * 32)
+        with patch.object(core, 'tool', return_value='keytool'), patch.object(
+                core, 'run', return_value=sample):
+            self.assertEqual(core.keytool_certificate(Path('release.p12'), 'release', 'unused'),
+                             fingerprint)
+
+
+class AutoSignerSearchTests(unittest.TestCase):
+    def test_cross_profile_search_is_disabled_outside_windows(self):
+        with patch.object(core.os, 'name', 'posix'):
+            self.assertEqual(core.other_windows_profile_key_roots(), [])
+            self.assertEqual(core.find_other_profile_signer_metadata('com.mjr.singokey'), [])
+
+    def test_auto_search_deduplicates_roots(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.object(core, 'default_key_search_roots', return_value=[root, root]), \
+                 patch.object(core, 'other_windows_profile_key_roots', return_value=[root]):
+                locations=core.automatic_signer_search_roots()
+                self.assertIn(root, locations)
+                self.assertEqual(len(locations), len(set(os.path.normcase(os.path.abspath(x)) for x in locations)))
+
+    def test_detects_other_profile_metadata_without_decrypting(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'Users' / 'Administrator' / 'AppData' / 'Local' / 'PMS-Apk-Builder' / 'signing'
+            signer = root / 'com.mjr.singokey'
+            signer.mkdir(parents=True)
+            (signer / 'identity.json').write_text(json.dumps({
+                'package': 'com.mjr.singokey', 'fingerprint': 'a' * 64,
+                'format': 1
+            }), encoding='utf-8')
+            with patch.object(core.os, 'name', 'nt'), \
+                 patch.object(core, 'other_windows_profile_key_roots', return_value=[root]):
+                found = core.find_other_profile_signer_metadata('com.mjr.singokey')
+            self.assertEqual(found, [(signer / 'identity.json', 'a' * 64)])
+
+    def test_other_profile_vault_never_automatically_decrypts(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.object(core, 'other_windows_profile_key_roots', return_value=[root]), \
+                 patch.object(core, 'dpapi_decrypt', side_effect=AssertionError('must not unlock')):
+                core.automatic_signer_search_roots()
+
+
+class NativeProjectAdapterTests(unittest.TestCase):
+    def make_source(self, root):
+        (root / 'app' / 'src' / 'main').mkdir(parents=True)
+        (root / 'Build-Windows-QA.ps1').write_text('param([switch]$Release)')
+        (root / 'Build-debug.ps1').write_text('param([switch]$Release)')
+        (root / 'app' / 'src' / 'main' / 'AndroidManifest.xml').write_text(
+            '\ufeff<manifest package="com.mjr.singokey" xmlns:android="http://schemas.android.com/apk/res/android"></manifest>',
+            encoding='utf-8'
+        )
+
+    def test_detect_native_without_gradle_or_capacitor(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.make_source(root)
+            self.assertEqual(core.detect_project(root), 'singokey-native')
+            self.assertEqual(core.source_package_hint(root, 'singokey-native'), 'com.mjr.singokey')
+            self.assertIsNone(core.source_package_hint(root, 'capacitor'))
+
+    def test_native_output_selected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            p = root / 'dist' / 'SINGOKEY-NEXT-release.apk'
+            p.parent.mkdir()
+            p.write_bytes(b'fixture')
+            self.assertEqual(core.choose_apk(root), p.resolve())
+
+    def test_native_never_runs_without_release_credentials(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.make_source(root)
+            with self.assertRaisesRegex(core.BuildError, 'production signing credentials'):
+                core.build_source(root, 'singokey-native', env={})
+
+    def test_native_dispatch_uses_release_not_debug(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.make_source(root)
+            env = {
+                'SINGOKEY_RELEASE_KEYSTORE': str(root / 'original.p12'),
+                'SINGOKEY_RELEASE_ALIAS': 'pmsrelease',
+                'SINGOKEY_RELEASE_STORE_PASSWORD': 'test-secret',
+                'SINGOKEY_RELEASE_KEY_PASSWORD': 'test-secret',
+            }
+            with patch.object(core.os, 'name', 'nt'), patch.object(
+                    core, 'tool', return_value='powershell.exe'), patch.object(core, 'run') as execute:
+                core.build_source(root, 'singokey-native', env=env)
+            arguments = execute.call_args.args[0]
+            self.assertIn('-Release', arguments)
+            self.assertIn('-NonInteractive', arguments)
+            self.assertNotIn('Build-debug.ps1', str(arguments))
+            self.assertEqual(execute.call_args.kwargs['env'], env)
+
+
 class ValidatorTests(unittest.TestCase):
     def test_github_url_canonical(self):
         self.assertEqual(core.validate_repo('https://github.com/owner/my-app'),

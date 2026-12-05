@@ -85,7 +85,7 @@ def command_line() -> int:
     a.add_argument('--recipe-profile',default='auto',help='selected repository build profile')
     a.add_argument('--recipe-file',help='approved local .pms-apk.json file for repositories without one')
     a.add_argument('--output',default=default_output());a.add_argument('--sdk',help='Android SDK root directory');a.add_argument('--type',default='auto',
-        choices=('auto','flutter','capacitor','gradle','gradle-android'))
+        choices=('auto','singokey-native','flutter','capacitor','gradle','gradle-android'))
     a.add_argument('--package',help='expected Android package ID; rejects wrong Customer/Developer build variant')
     a.add_argument('--authorize-new-signing-key',action='store_true',
        help='first-time signer ONLY; do not use for an already released app')
@@ -260,7 +260,7 @@ class PMSApp:
         ttk.Button(g,text='Select recipe file',command=self.choose_recipe).grid(row=2,column=2,**pad)
         ttk.Label(g,text='Project type').grid(row=3,column=0,sticky='w',**pad)
         ttk.Combobox(g,textvariable=self.project_type,state='readonly',values=[
-            'auto','flutter','capacitor','gradle','gradle-android']).grid(row=3,column=1,sticky='ew',**pad)
+            'auto','singokey-native','flutter','capacitor','gradle','gradle-android']).grid(row=3,column=1,sticky='ew',**pad)
         ttk.Label(g,text='APK output').grid(row=4,column=0,sticky='w',**pad)
         ttk.Entry(g,textvariable=self.output).grid(row=4,column=1,sticky='ew',**pad)
         ttk.Button(g,text='Browse',command=self.choose_output).grid(row=4,column=2,**pad)
@@ -414,7 +414,39 @@ class PMSApp:
         selected_profile=self.recipe_profile.get().strip() or 'auto'
         selected_recipe_file=self.recipe_file.get().strip()
         def task():
-            r=create_release(repo,branch,Path(output),SigningVault(),project_type=kind,
+            import pms_core
+            vault=SigningVault()
+            # One BUILD click performs the same signer preflight as Auto-match.
+            # Never create or overwrite an identity merely because discovery
+            # finds a likely file, and never try passwords without approval.
+            if not authorize:
+                folders=pms_core.automatic_signer_search_roots()
+                folders.extend(load_key_search_folders())
+                context=inspect_selected_branch(repo,branch,recipe_profile=selected_profile,
+                    recipe_file=Path(selected_recipe_file) if selected_recipe_file else None,
+                    expected_package=self.package.get().strip() or None,
+                    vault=vault,folders=folders,log=self.log)
+                if not context.saved_signer_matches:
+                    self.log('AUTO PREFLIGHT: current Windows user has no usable signer for '+
+                             (context.package or '(unknown package)')+'.')
+                    if context.package:
+                        other=pms_core.find_other_profile_signer_metadata(context.package)
+                        for metadata_path, fingerprint in other:
+                            self.log('OTHER WINDOWS PROFILE: signing identity detected at '+
+                                     str(metadata_path.parent)+' (certificate '+fingerprint[:16]+
+                                     '...). Its DPAPI password cannot be unlocked from this account. '
+                                     'Restore an encrypted .pmskey backup in this account.')
+                    self.log(f'AUTO SEARCH: {len(context.matches)} certificate matches; '
+                             f'{len(context.other_candidates)} candidate signing files requiring owner verification.')
+                    if context.scan_limited:
+                        self.log('Search limit reached. Add a focused key folder to scan more locations.')
+                    if context.matches or context.other_candidates:
+                        self.root.after(0,lambda:self.show_key_match_results(context))
+                    raise BuildError('Original signer not yet available in this Windows account. '
+                        'Automatic scan completed; recover or import the correct original signing key. '
+                        'No APK built and no replacement signing key created.')
+                self.log('AUTO PREFLIGHT: verified original production signer available; continuing build.')
+            r=create_release(repo,branch,Path(output),vault,project_type=kind,
                              allow_new_key=authorize,log=self.log,sdk_root=self.sdk_root.get(),
                              expected_package=self.package.get().strip() or None,
                              recipe_profile=selected_profile,

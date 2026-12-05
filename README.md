@@ -1,5 +1,28 @@
 # PMS APK Builder
 
+## One-click build signer recovery (Windows)
+
+Press **BUILD AND VERIFY APK** with Project type **auto**. Before compiling, the builder checks whether this Windows account already has a matching, verified release signing identity. If it does, the normal build proceeds without extra clicks. If not, PMS automatically inspects the selected branch and package, scans likely signing-key folders (including accessible, non-system paths in other local Windows user profiles), and reports candidates. It also detects matching PMS signing-vault metadata under other Windows accounts **without trying to decrypt those accounts' DPAPI secrets**.
+
+**Safety boundary:** A public release key stored under a different Windows account cannot be silently unlocked by the current user. If the original signer is not available in the current account, PMS stops before compilation, identifies available candidates and gives a focused recovery/import path. Key import, encrypted backup restore, or first-release key creation requires the owner's confirmation and any needed password or passphrase. No new signing key is generated on a failed update attempt, and candidate private keys are not uploaded or blindly imported. After recovery, click Build again; later builds reuse the verified key automatically.
+
+## Automatic project detection and native build adapters
+
+Keep **Project type = auto**. PMS detects Flutter, Capacitor, Gradle (root or Android subfolder), and the SING'OKEY custom Windows Java/NDK layout. For this custom native project, the repository's trusted `Build-Windows-QA.ps1 -Release` route is used: PMS supplies the persistent production PKCS12 signing identity through child-process environment variables, verifies the existing signed APK, and copies it without re-signing. It never selects `Build-debug.ps1` as a release command and never converts native assets into an incomplete Gradle project.
+
+The native SING'OKEY release route requires Windows PowerShell, JDK, Python, SDK Platform/Build Tools **35.0.0**, NDK **28.2.13676358** and CMake **3.22.1** (in addition to the SDK Build Tools the PMS UI initially detects). The repository's own script detects and, with normal SDK license review, installs missing supported Android packages. A first public release can create a dedicated reusable release certificate only with explicit first-release approval; **an app previously distributed with a production certificate must reuse its original keystore**. If the repository cannot be recognized, PMS refuses the build instead of inventing a migration or producing a broken APK.
+
+The explicit CLI project type is `--type singokey-native`; the recommended GUI setting is `auto`. No project source conversion is required. Adding other custom-native projects should be done through vetted adapters or declarative recipes with a verified signed output, rather than treating their native source as a Gradle wrapper project.
+
+## Production release signing (not debug keys)
+
+PMS generates a dedicated **RSA-3072, SHA256withRSA PKCS#12 release signing key** through JDK `keytool` only when **Allow NEW signing key** is explicitly approved for a truly new application. The generated alias is `pmsrelease`; it is **not** the Android Studio `androiddebugkey` or `debug.keystore`. The key is protected in the Windows DPAPI signing vault and automatically reused for subsequent builds with the same package ID.
+
+The release signing path refuses to import or reuse certificates whose subject identifies them as **CN=Android Debug**, and verifies the signed output certificate fingerprint and package ID. For an app already published or installed, import its **original release keystore** rather than generating a new identity. Google Play App Signing apps must retain the correct **upload key** and follow Play's managed app-signing rules; a fresh unrelated key cannot be used to update an installed app signed by another certificate.
+
+Signing requirements differ by app project. A repository with custom Gradle/Flutter signing setup should supply a trusted PMS build recipe; the verified signer environment is now forwarded to Flutter release builds as well as Gradle. APK generation still requires a local Android SDK/JDK and a successful source build. Tests and source changes alone do not prove that a production APK was built.
+
+
 **Portable Android APK builder for supported GitHub repositories.** It contains no project keys, private content, payment overrides, hard-coded repository, or approved branch list. You select the repository and branch at run time. All builds take place in a temporary isolated checkout and the GitHub source remains untouched.
 
 ## Get the portable Windows EXE
