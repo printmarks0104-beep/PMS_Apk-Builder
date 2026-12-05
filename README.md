@@ -1,5 +1,11 @@
 # PMS APK Builder
 
+## One-click build signer recovery (Windows)
+
+Press **BUILD AND VERIFY APK** with Project type **auto**. Before compiling, the builder checks whether this Windows account already has a matching, verified release signing identity. If it does, the normal build proceeds without extra clicks. If not, PMS automatically inspects the selected branch and package, scans likely signing-key folders (including accessible, non-system paths in other local Windows user profiles), and reports candidates. It also detects matching PMS signing-vault metadata under other Windows accounts **without trying to decrypt those accounts' DPAPI secrets**.
+
+**Safety boundary:** A public release key stored under a different Windows account cannot be silently unlocked by the current user. If the original signer is not available in the current account, PMS stops before compilation, identifies available candidates and gives a focused recovery/import path. Key import, encrypted backup restore, or first-release key creation requires the owner's confirmation and any needed password or passphrase. No new signing key is generated on a failed update attempt, and candidate private keys are not uploaded or blindly imported. After recovery, click Build again; later builds reuse the verified key automatically.
+
 ## Automatic project detection and native build adapters
 
 Keep **Project type = auto**. PMS detects Flutter, Capacitor, Gradle (root or Android subfolder), and the SING'OKEY custom Windows Java/NDK layout. For this custom native project, the repository's trusted `Build-Windows-QA.ps1 -Release` route is used: PMS supplies the persistent production PKCS12 signing identity through child-process environment variables, verifies the existing signed APK, and copies it without re-signing. It never selects `Build-debug.ps1` as a release command and never converts native assets into an incomplete Gradle project.
